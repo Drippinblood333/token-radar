@@ -4,11 +4,13 @@
 // Protocols that already launched a token are the comparables: within each category their
 // market cap over TVL gives a multiple, and a pre-token protocol is priced as its TVL times
 // its category's multiple, shrunk toward the global median so thin categories borrow strength
-// from the whole field. Four adjustments, each read off the snapshot, move that base price:
-// the last seven days of TVL momentum, the years the protocol has run with no token, the
-// number of chains it is live on, and a dampener that stops the largest protocols from being
-// priced as if size were free. Nothing is hardcoded by name: move the snapshot and the board
-// moves with it.
+// from the whole field. Every launched multiple is first winsorized at the global 90th
+// percentile, so one thin name cannot set its category's price (in this snapshot Prediction
+// Market's only launched comparable is Rain at 400x). Four adjustments, each read off the
+// snapshot, move that base price: the last seven days of TVL momentum, the years the protocol
+// has run with no token, the number of chains it is live on, and a dampener that stops the
+// largest protocols from being priced as if size were free. Nothing is hardcoded by name:
+// move the snapshot and the board moves with it.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -31,7 +33,11 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'launch-radar-3';
+export const MODEL_VERSION = 'launch-radar-4';
+
+/** Winsor cap: the 90th percentile of launched mcap/TVL. One thin name (Rain: $2.6B of
+ * market cap on $6.6M of TVL, a 400x ratio) must not set its whole category's price. */
+export const WINSOR_CAP = 4;
 
 /** How many rows the board carries: the whole 40-name watchlist plus the best of the rest. */
 export const BOARD_ROWS = 200;
@@ -78,6 +84,8 @@ export interface RadarData {
   early_size: number;
   live_size: number;
   global_multiple: number;
+  /** Winsor cap applied to launched multiples before any category median (90th percentile). */
+  winsor_cap: number;
   rows: RadarRow[];
   live: LiveRow[];
   /** Launched comparables per category (up to 4 each, by market cap): the peer table's other half. */
@@ -111,35 +119,39 @@ const round6 = (x: number): number => Math.round(x * 1_000_000) / 1_000_000;
 /**
  * The comparables table: for every category, the median mcap/TVL of its launched protocols,
  * blended with the global median by count so a category with two thin comps does not price
- * a giant off noise. Multiples are clamped to [0.05, 8] — beyond that the ratio is measuring
- * something other than a launch price (a dead token, a custodial balance sheet).
- * `raw` and `counts` are the unshrunk medians and their sample sizes, so the dashboard's
+ * a giant off noise. Before any median is taken, every launched multiple is winsorized at
+ * the global 90th percentile: a category with one launched name (Prediction Market's only
+ * comparable is Rain at 400x) would otherwise price its whole board off that one outlier.
+ * Multiples are clamped to [0.05, 4] — beyond that the ratio is measuring something other
+ * than a launch price (a dead token, a custodial balance sheet).
+ * `raw` and `counts` are the winsorized medians and their sample sizes, so the dashboard's
  * model sandbox can re-run the shrinkage with a different blend weight and land on the
  * same numbers the board uses at the default weight of 8.
  */
-export function categoryMultiples(snapshot: Snapshot): { byCategory: Map<string, number>; global: number; raw: Map<string, number>; counts: Map<string, number> } {
+export function categoryMultiples(snapshot: Snapshot): { byCategory: Map<string, number>; global: number; raw: Map<string, number>; counts: Map<string, number>; winsor: number } {
   const launched = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
-  const global = clamp(median(launched.map((p) => p.mcap_usd! / p.tvl_usd)), 0.05, 8);
+  const ratios = launched.map((p) => p.mcap_usd! / p.tvl_usd).sort((a, b) => a - b);
+  const global = clamp(median(ratios), 0.05, WINSOR_CAP);
+  const winsor = ratios[Math.min(ratios.length - 1, Math.floor(ratios.length * 0.9))]!;
   const groups = new Map<string, number[]>();
   for (const p of launched) {
     const key = p.category ?? '(none)';
     const list = groups.get(key) ?? [];
-    list.push(p.mcap_usd! / p.tvl_usd);
+    list.push(Math.min(p.mcap_usd! / p.tvl_usd, winsor));
     groups.set(key, list);
   }
   const byCategory = new Map<string, number>();
   const raw = new Map<string, number>();
   const counts = new Map<string, number>();
   for (const [key, list] of groups) {
-    // Raw is the median itself, unclamped: the board clamps only after blending, and the
-    // sandbox must be able to repeat that order (a clamped raw median would price
-    // Prediction Market at 1.08x instead of the board's 8x). Counts are the sample sizes.
+    // Raw is the winsorized median itself, unclamped: the board clamps only after blending,
+    // and the sandbox must be able to repeat that order.
     raw.set(key, median(list));
     counts.set(key, list.length);
     const blended = (list.length * median(list) + 8 * global) / (list.length + 8);
-    byCategory.set(key, clamp(blended, 0.05, 8));
+    byCategory.set(key, clamp(blended, 0.05, WINSOR_CAP));
   }
-  return { byCategory, global, raw, counts };
+  return { byCategory, global, raw, counts, winsor };
 }
 
 const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
@@ -378,8 +390,28 @@ function fill(template: string, p: SnapshotProtocol): string {
     .replaceAll('{chg}', p.change_7d === null ? 'flat' : `${p.change_7d > 0 ? '+' : ''}${p.change_7d.toFixed(1)}%`);
 }
 
-/** Five concrete steps for one protocol, fixed for a given snapshot. */
-export function farmSteps(p: SnapshotProtocol): string[] {
+/** The largest launched protocol in a category, by market cap: the farm plan's ceiling case. */
+export interface Comparable {
+  name: string;
+  multiple: number;
+}
+
+export function topComparable(snapshot: Snapshot, category: string | null): Comparable | null {
+  const key = category ?? '(none)';
+  let best: SnapshotProtocol | null = null;
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
+    if ((p.category ?? '(none)') !== key) continue;
+    if (best === null || p.mcap_usd > best.mcap_usd) best = p;
+  }
+  if (best === null) return null;
+  // The comparable's own multiple, unwinsorized: the ceiling case quotes the name as it trades.
+  return { name: best.name, multiple: round3(best.mcap_usd! / best.tvl_usd) };
+}
+
+/** Five concrete steps for one protocol, fixed for a given snapshot, plus a ceiling case
+ * read off its category's largest launched comparable. */
+export function farmSteps(p: SnapshotProtocol, comp: Comparable | null = null): string[] {
   const fam = familyOf(p.category);
   const h = slugHash(p.slug);
   const pick = (arr: string[], slot: number): string => arr[(h >> (slot * 3)) % arr.length]!;
@@ -390,11 +422,17 @@ export function farmSteps(p: SnapshotProtocol): string[] {
     fill(pick(HOLDS, 3), p),
     `Keep records as you go: screenshot your ${p.name} positions monthly and keep the wallet address unchanged, so any future claim or points accounting can find one continuous history instead of fragments.`,
   ];
+  if (comp !== null) {
+    const atComp = Math.max(1, Math.round(p.tvl_usd * comp.multiple));
+    steps.push(
+      `Know the ceiling, not just the plan: ${comp.name}, the largest launched ${p.category ?? 'protocol'} in this snapshot, trades at ${comp.multiple.toFixed(2)}x its TVL — at that same multiple ${p.name} would be worth about ${money(atComp)}. Treat that as the upside case for the position above, never as a promise.`,
+    );
+  }
   return steps.map((s) => (s.length > 600 ? s.slice(0, 597) + '...' : s));
 }
 
 /** The board: every rankable candidate priced, the best 200 kept, the watchlist always in. */
-export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; scored: Scored[]; multiples: { byCategory: Map<string, number>; global: number; raw: Map<string, number>; counts: Map<string, number> } } {
+export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; scored: Scored[]; multiples: { byCategory: Map<string, number>; global: number; raw: Map<string, number>; counts: Map<string, number>; winsor: number } } {
   const multiples = categoryMultiples(snapshot);
   const watch = new Set(snapshot.watchlist);
   const all = snapshot.protocols.filter(isRankable).map((p) => impliedValue(p, snapshot.as_of, multiples));
@@ -413,7 +451,7 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; scored: Sco
   const board: BoardRow[] = trimmed.map((s, i) => {
     const value = Math.max(1, Math.min(s.implied, prev - 1));
     prev = value;
-    return { slug: s.protocol.slug, name: s.protocol.name, rank: i + 1, implied_value_usd: value, farm_steps: farmSteps(s.protocol) };
+    return { slug: s.protocol.slug, name: s.protocol.name, rank: i + 1, implied_value_usd: value, farm_steps: farmSteps(s.protocol, topComparable(snapshot, s.protocol.category)) };
   });
   return { board, scored: trimmed, multiples };
 }
@@ -482,6 +520,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     early_size: board.length,
     live_size: live.length,
     global_multiple: round6(multiples.global),
+    winsor_cap: round3(multiples.winsor),
     rows,
     live,
     catLive: categoryLive(snapshot),

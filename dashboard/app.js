@@ -91,7 +91,7 @@
   }
   function clampNum(x, lo, hi) { return Math.min(hi, Math.max(lo, x)); }
   function recompute(row, p) {
-    var multiple = clampNum((row.cn * row.cm + p.s * DATA.global_multiple) / (row.cn + p.s), 0.05, 8);
+    var multiple = clampNum((row.cn * row.cm + p.s * DATA.global_multiple) / (row.cn + p.s), 0.05, 4);
     var momentum = row.c7 === null ? 1 : 1 + (clampNum(row.c7, -25, 40) / 100) * p.mw;
     var maturity = row.age === null ? 0.9 : 0.8 + p.ma * (1 - Math.exp(-(row.age / 365) / 2.5));
     var breadth = 1 + p.bb * Math.min(Math.max(row.ch.length - 1, 0), 5);
@@ -195,7 +195,8 @@
       masthead() +
       '<section class="method"><b>How the board prices a launch.</b> Protocols that already have a token are the comparables: ' +
       'in each category their market cap over TVL gives a peer multiple (the global median is <span class="formula">' + DATA.global_multiple.toFixed(2) + 'x</span>), ' +
-      'shrunk toward that median where a category is thin. A pre-token protocol starts at <span class="formula">TVL × peer multiple</span>, then three adjustments from its own record: ' +
+      'shrunk toward that median where a category is thin. Every launched multiple is first winsorized at the global 90th percentile (<span class="formula">' + DATA.winsor_cap.toFixed(2) + 'x</span>), ' +
+      'so one thin name cannot set its category\'s price. A pre-token protocol starts at <span class="formula">TVL × peer multiple</span>, then three adjustments from its own record: ' +
       '<b>7-day TVL momentum</b>, <b>years live with no token</b>, and <b>chains live on</b>, with a dampener on the very largest. ' +
       'Bridge entries (denominations of other protocols\' assets, not protocols awaiting a launch), exchange shelves, and products whose name marks them as a wrapped or staked claim on a token that already trades are set aside, as are later versions of protocols that already launched. ' +
       'Every one of the ' + DATA.watchlist_size + ' watchlist protocols (TVL at or above ' + money(DATA.floor_usd) + ', no token recorded) is on the board; the rest earned their place below that floor.</section>' +
@@ -290,7 +291,7 @@
       }).join('');
       launchedSection =
         '<section class="detail peers"><h2>Launched comparables in ' + esc(row.cat || 'this category') + '</h2>' +
-        '<p>The category multiple of ' + row.m.toFixed(2) + 'x (raw median ' + row.cm.toFixed(2) + 'x across ' + row.cn + ' launched names, shrunk toward the global ' + DATA.global_multiple.toFixed(2) + 'x) is read from names like these — not from a fixed list.</p>' +
+        '<p>The category multiple of ' + row.m.toFixed(2) + 'x (winsorized median ' + row.cm.toFixed(2) + 'x across ' + row.cn + ' launched names, each multiple capped at the global 90th percentile of ' + DATA.winsor_cap.toFixed(2) + 'x, then shrunk toward the global ' + DATA.global_multiple.toFixed(2) + 'x) is read from names like these — not from a fixed list.</p>' +
         '<table aria-label="Launched comparables in this category"><thead><tr><th>Protocol</th><th class="num">Market cap</th><th class="num">TVL</th><th class="num">Mcap / TVL</th></tr></thead><tbody>' +
         launchedRows + '</tbody></table></section>';
     }
@@ -310,7 +311,7 @@
       '<section class="detail"><h2>How the model moves it</h2>' +
       factor('7-day momentum', row.f[0]) + factor('Years live, no token', row.f[1]) + factor('Chain breadth', row.f[2]) +
       '<p class="note">Base value ' + money(Math.round(base)) + ' is adjusted by the three factors above (and a size dampener past $1B of TVL) to the implied value of ' + money(row.v) + '. ' +
-      'The multiple is the median market-cap/TVL of launched ' + esc(row.cat || '') + ' protocols, shrunk toward the global median of ' + DATA.global_multiple.toFixed(2) + 'x. ' +
+      'The multiple is the median market-cap/TVL of launched ' + esc(row.cat || '') + ' protocols, winsorized at the global 90th percentile and shrunk toward the global median of ' + DATA.global_multiple.toFixed(2) + 'x. ' +
       '<a href="#/sandbox">Re-price it yourself in the model sandbox →</a></p></section>' +
       peerSection + launchedSection +
       '<section class="detail"><h2>Farm plan</h2><ol class="steps">' + steps + '</ol>' +
@@ -342,7 +343,7 @@
       'Defaults are the board\'s own model (shrinkage 8, momentum weight 0.6, maturity 0.35, breadth 0.03); the size dampener stays fixed. ' +
       'Sandbox values are the model\'s raw recomputation; the published board then shaves $1 where two rows would tie, so ranks stay strictly ordered.</p>' +
       '<div class="sliders">' +
-      sliderRow('sb-s', 'Multiple shrinkage (blend weight toward the global median)', 0, 40, 1, p.s, '', '0 = raw category median, 40 = nearly the global 0.21x for every category') +
+      sliderRow('sb-s', 'Multiple shrinkage (blend weight toward the global median)', 0, 40, 1, p.s, '', '0 = winsorized category median, 40 = nearly the global 0.21x for every category') +
       sliderRow('sb-mw', 'Momentum weight (7-day TVL change)', 0, 1.2, 0.05, p.mw, '', '0 = ignore the last 7 days, 1.2 = let a hot week move the price') +
       sliderRow('sb-ma', 'Maturity amplitude (years live with no token)', 0, 0.8, 0.05, p.ma, '', '0 = age counts for nothing, 0.8 = old and tokenless is worth much more') +
       sliderRow('sb-bb', 'Breadth bonus (per extra chain, up to 5)', 0, 0.06, 0.005, p.bb, '', '0 = chains don\'t matter, 0.06 = multi-chain counts double') +

@@ -12,7 +12,7 @@ Protocols that record no token, ranked by implied launch value, each with a farm
 
 ## The model
 
-Nothing is priced off a hardcoded multiple. Protocols that already launched a token are the comparables: within each category, the median market-cap/TVL of launched protocols gives a peer multiple, shrunk toward the global median (0.21x on the sealed snapshot) where a category is thin, and clamped to [0.05, 8]. A pre-token protocol is priced as:
+Nothing is priced off a hardcoded multiple. Protocols that already launched a token are the comparables: within each category, the median market-cap/TVL of launched protocols gives a peer multiple, shrunk toward the global median (0.21x on the sealed snapshot) where a category is thin, and clamped to [0.05, 4]. Before any median is taken, every launched multiple is winsorized at the global 90th percentile (2.98x): without that, Prediction Market's whole board would be priced off its single launched comparable, Rain, whose $2.6B of market cap sits on $6.6M of TVL — a 400x ratio. A pre-token protocol is priced as:
 
 `implied = TVL x peer multiple x momentum x maturity x breadth x size dampener`
 
@@ -25,7 +25,7 @@ Set aside before ranking: bridge and canonical-bridge entries (denominations of 
 
 ## The dashboard
 
-A dark, sortable, filterable board (search, category, chain, watchlist-only) with a per-protocol detail view: the model's inputs, the peer multiple, the three adjustment factors, a same-category peer table (pre-token peers priced the same way, plus the launched comparables the multiple was read from), and a five-step farm plan with capital ranges set by TVL tier, per-chain fee estimates, and weekly time commitments. Plans rotate wording on a hash of the slug, so 200 plans do not read as one plan pasted 200 times. A model sandbox (`#/sandbox`) re-prices the whole board live from four sliders — multiple shrinkage, momentum weight, maturity amplitude, chain-breadth bonus — so a reader can see which assumptions the ranking rests on. Views live in the URL hash (`#/`, `#/?cat=...&chain=...`, `#/p/<slug>`, `#/sandbox?...`).
+A dark, sortable, filterable board (search, category, chain, watchlist-only) with a per-protocol detail view: the model's inputs, the peer multiple, the three adjustment factors, a same-category peer table (pre-token peers priced the same way, plus the launched comparables the multiple was read from), and a six-step farm plan with capital ranges set by TVL tier, per-chain fee estimates, and weekly time commitments. The sixth step names the protocol's largest launched comparable and the value it would carry at that multiple — the ceiling case, not a promise. Plans rotate wording on a hash of the slug, so 200 plans do not read as one plan pasted 200 times. A model sandbox (`#/sandbox`) re-prices the whole board live from four sliders — multiple shrinkage, momentum weight, maturity amplitude, chain-breadth bonus — so a reader can see which assumptions the ranking rests on. Views live in the URL hash (`#/`, `#/?cat=...&chain=...`, `#/p/<slug>`, `#/sandbox?...`).
 
 ## Run it
 
